@@ -20,6 +20,10 @@ enum GameConstants {
     static let minLaunchPower: CGFloat = 450
     static let maxLaunchPower: CGFloat = 1500
     static let ropeStretchVisualMultiplier: CGFloat = 1.45
+    static let ropeThicknessAtRest: CGFloat = 8.0
+    static let ropeThicknessAtMaxStretch: CGFloat = 2.5
+    static let ropeMinVisibleThickness: CGFloat = 2.0
+    static let ropeMaxStretchMultiplier: CGFloat = maxStretchLength / restLength
     static let targetAssistStrength: CGFloat = 0.08
     static let swingBoost: CGFloat = 0.42
     static let landingYankPower: CGFloat = 760
@@ -34,6 +38,16 @@ enum GameConstants {
     static let grabDistance: CGFloat = 34
     static let forgivingFallDistance: CGFloat = 520
     static let overstretchGrace: TimeInterval = 1.2
+    static let tiltSteeringEnabled = true
+    static let tiltSteeringStrength: CGFloat = 2400
+    static let tiltInputSmoothing: CGFloat = 0.24
+    static let maxTiltVelocityContribution: CGFloat = 900
+    static let tiltDeadZone: CGFloat = 0.025
+    static let tiltResponseCurve: CGFloat = 0.72
+    static let tiltVelocityDecay: CGFloat = 0.992
+    static let tiltDesiredVelocityMultiplier: CGFloat = 900
+    static let tiltVelocityResponsiveness: CGFloat = 7.5
+    static let tiltAirControlNudge: CGFloat = 85
 }
 
 extension CGVector {

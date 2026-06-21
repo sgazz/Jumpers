@@ -29,5 +29,12 @@ final class ClimberNode: SKShapeNode {
     func setAnchored(_ anchored: Bool) {
         glowNode.alpha = anchored ? 0.75 : 1
         setScale(anchored ? 0.95 : 1)
+        if anchored {
+            zRotation = 0
+        }
+    }
+
+    func setFlightLean(_ tilt: CGFloat) {
+        zRotation = tilt * 0.14
     }
 }

@@ -2,11 +2,7 @@ import SpriteKit
 import SwiftUI
 
 struct GameView: View {
-    private var scene: SKScene {
-        let scene = GameScene(size: GameConstants.sceneSize)
-        scene.scaleMode = .resizeFill
-        return scene
-    }
+    @State private var scene = GameScene(size: GameConstants.sceneSize)
 
     var body: some View {
         SpriteView(scene: scene, options: [.ignoresSiblingOrder])

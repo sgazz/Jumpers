@@ -1,9 +1,12 @@
+import CoreMotion
 import SpriteKit
+import UIKit
 
 final class GameScene: SKScene {
     private let blue = ClimberNode(color: SKColor(red: 0.1, green: 0.55, blue: 1, alpha: 1))
     private let orange = ClimberNode(color: SKColor(red: 1, green: 0.5, blue: 0.1, alpha: 1))
     private let rope = RubberRopeSystem()
+    private let motionManager = CMMotionManager()
     private lazy var spawner = LedgeSpawner(sceneWidth: size.width)
     private let gameCamera = SKCameraNode()
     private let scoreLabel = SKLabelNode(fontNamed: "AvenirNext-Bold")
@@ -17,9 +20,20 @@ final class GameScene: SKScene {
     private var lastUpdate: TimeInterval = 0
     private var isDragging = false
     private var isLandingTransition = false
+    private var isInFlight = false
     private var dragTarget: CGPoint?
+    private var trailTimer: TimeInterval = 0
+    private var tiltDebugTimer: TimeInterval = 0
+    private var smoothedTiltX: CGFloat = 0
+    private var tiltVelocityContribution: CGFloat = 0
     private var score = 0
     private var gameOver = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
+
+    deinit {
+        removeLifecycleObservers()
+        stopTiltUpdates()
+    }
 
     override func didMove(to view: SKView) {
         scaleMode = .resizeFill
@@ -29,6 +43,13 @@ final class GameScene: SKScene {
         addChild(rope.node)
         setupHUD()
         setupWorld()
+        installLifecycleObservers()
+        startTiltUpdates()
+    }
+
+    override func willMove(from view: SKView) {
+        removeLifecycleObservers()
+        stopTiltUpdates()
     }
 
     override func update(_ currentTime: TimeInterval) {
@@ -42,6 +63,7 @@ final class GameScene: SKScene {
             let move = target - freeClimber.position
             freeClimber.position = freeClimber.position + move * GameConstants.dragFollowSmoothing
             freeVelocity = .zero
+            tiltVelocityContribution = 0
             rope.updateDragVisual(anchor: anchorClimber.position, free: freeClimber.position)
             if rope.tension > 0.82 {
                 pulseCamera()
@@ -54,8 +76,20 @@ final class GameScene: SKScene {
         var force = GameConstants.gravity
         force += rope.springForce(anchor: anchorClimber.position, free: freeClimber.position, velocity: freeVelocity, deltaTime: dt)
         freeVelocity += force * CGFloat(dt)
+
+        if canApplyTiltSteering {
+            applyTiltSteering(deltaTime: dt, currentTime: currentTime)
+        } else {
+            tiltVelocityContribution *= GameConstants.tiltVelocityDecay
+            if abs(tiltVelocityContribution) < 0.5 {
+                tiltVelocityContribution = 0
+            }
+            freeClimber.setFlightLean(0)
+        }
+
         freeVelocity = freeVelocity * GameConstants.damping
-        freeClimber.position = freeClimber.position + freeVelocity * CGFloat(dt)
+        let horizontalVelocity = freeVelocity.dx + tiltVelocityContribution
+        freeClimber.position = freeClimber.position + CGVector(dx: horizontalVelocity, dy: freeVelocity.dy) * CGFloat(dt)
 
         if nextLedge.canGrab(climberPosition: freeClimber.position, velocity: freeVelocity) {
             grabNextLedge()
@@ -69,6 +103,7 @@ final class GameScene: SKScene {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !gameOver, !isLandingTransition, let touch = touches.first else { return }
         isDragging = true
+        tiltVelocityContribution = 0
         dragTarget = clampedDragPoint(touch.location(in: self))
     }
 
@@ -83,6 +118,69 @@ final class GameScene: SKScene {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         releaseJump()
+    }
+
+    private var canApplyTiltSteering: Bool {
+        GameConstants.tiltSteeringEnabled && !isDragging && !isLandingTransition && !gameOver
+    }
+
+    private func startTiltUpdates() {
+        guard GameConstants.tiltSteeringEnabled else { return }
+        guard motionManager.isDeviceMotionAvailable else {
+            print("Tilt: device motion unavailable")
+            return
+        }
+        guard !motionManager.isDeviceMotionActive else { return }
+
+        motionManager.deviceMotionUpdateInterval = 1.0 / 60.0
+        motionManager.startDeviceMotionUpdates()
+        print("Tilt: motion updates started")
+    }
+
+    private func stopTiltUpdates() {
+        guard motionManager.isDeviceMotionActive else { return }
+        motionManager.stopDeviceMotionUpdates()
+        smoothedTiltX = 0
+        print("Tilt: motion updates stopped")
+    }
+
+    private func applyTiltSteering(deltaTime: TimeInterval, currentTime: TimeInterval) {
+        tiltVelocityContribution *= GameConstants.tiltVelocityDecay
+
+        let rawTiltX = CGFloat(motionManager.deviceMotion?.gravity.x ?? 0)
+        smoothedTiltX += (rawTiltX - smoothedTiltX) * GameConstants.tiltInputSmoothing
+
+        tiltDebugTimer += deltaTime
+        if tiltDebugTimer >= 0.5 {
+            tiltDebugTimer = 0
+            print("Tilt raw:", rawTiltX, "smooth:", smoothedTiltX, "contrib:", tiltVelocityContribution)
+        }
+
+        let deadZone = GameConstants.tiltDeadZone
+        guard abs(smoothedTiltX) > deadZone else {
+            freeClimber.setFlightLean(0)
+            if abs(tiltVelocityContribution) < 0.5 {
+                tiltVelocityContribution = 0
+            }
+            return
+        }
+
+        let direction: CGFloat = smoothedTiltX >= 0 ? 1 : -1
+        let normalizedTilt = min(1, max(0, (abs(smoothedTiltX) - deadZone) / (1 - deadZone)))
+        let curvedTilt = pow(normalizedTilt, GameConstants.tiltResponseCurve) * direction
+
+        let desiredTiltVelocity = curvedTilt * GameConstants.tiltDesiredVelocityMultiplier
+        let response = GameConstants.tiltVelocityResponsiveness * CGFloat(deltaTime)
+        tiltVelocityContribution += (desiredTiltVelocity - tiltVelocityContribution) * min(1, response)
+        tiltVelocityContribution = min(
+            GameConstants.maxTiltVelocityContribution,
+            max(-GameConstants.maxTiltVelocityContribution, tiltVelocityContribution)
+        )
+
+        freeVelocity.dx += curvedTilt * GameConstants.tiltAirControlNudge * CGFloat(deltaTime)
+
+        freeClimber.setFlightLean(curvedTilt)
+        spawnTiltTrail(tilt: curvedTilt, deltaTime: deltaTime)
     }
 
     private func setupWorld() {
@@ -102,6 +200,7 @@ final class GameScene: SKScene {
         anchorClimber.setAnchored(true)
         freeClimber.setAnchored(false)
         freeVelocity = CGVector(dx: 110, dy: 0)
+        isInFlight = false
         score = 0
         gameCamera.position = CGPoint(x: size.width / 2, y: size.height / 2)
     }
@@ -126,6 +225,7 @@ final class GameScene: SKScene {
         isDragging = false
         dragTarget = nil
         freeVelocity = rope.slingshotVelocity(anchor: anchorClimber.position, free: freeClimber.position, target: nextLedge.grabPoint)
+        isInFlight = true
         showFeedback()
         rope.resetTension()
     }
@@ -142,6 +242,9 @@ final class GameScene: SKScene {
         anchorClimber = newAnchor
         freeClimber = oldAnchor
         freeVelocity = yankDirection * GameConstants.landingYankPower + CGVector(dx: 0, dy: GameConstants.landingYankUpwardBoost)
+        isInFlight = false
+        smoothedTiltX = 0
+        tiltVelocityContribution = 0
         isLandingTransition = true
         rope.pulse()
         freeClimber.removeAllActions()
@@ -211,7 +314,10 @@ final class GameScene: SKScene {
         gameOver = false
         isDragging = false
         isLandingTransition = false
+        isInFlight = false
         dragTarget = nil
+        smoothedTiltX = 0
+        tiltVelocityContribution = 0
         rope.resetTension()
         spawner = LedgeSpawner(sceneWidth: size.width)
         setupWorld()
@@ -222,6 +328,38 @@ final class GameScene: SKScene {
         let distance = offset.length
         guard distance > GameConstants.maxDragDistance else { return point }
         return anchorClimber.position + offset.normalized() * GameConstants.maxDragDistance
+    }
+
+    private func installLifecycleObservers() {
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.stopTiltUpdates()
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.startTiltUpdates()
+            }
+        ]
+    }
+
+    private func removeLifecycleObservers() {
+        lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        lifecycleObservers.removeAll()
+    }
+
+    private func spawnTiltTrail(tilt: CGFloat, deltaTime: TimeInterval) {
+        guard abs(tilt) > 0.06 else { return }
+        trailTimer += deltaTime
+        guard trailTimer > 0.06 else { return }
+        trailTimer = 0
+
+        let dot = SKShapeNode(circleOfRadius: 2.5)
+        dot.fillColor = freeClimber.fillColor.withAlphaComponent(0.3)
+        dot.strokeColor = .clear
+        dot.position = freeClimber.position + CGVector(dx: -tilt * 10, dy: -4)
+        dot.zPosition = 15
+        addChild(dot)
+        dot.run(.sequence([.fadeOut(withDuration: 0.2), .removeFromParent()]))
     }
 
     private func pulseCamera() {

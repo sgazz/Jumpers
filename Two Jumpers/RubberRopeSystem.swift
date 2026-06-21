@@ -4,6 +4,7 @@ final class RubberRopeSystem {
     let node = SKShapeNode()
     private(set) var tension: CGFloat = 0
     private var overstretchTime: TimeInterval = 0
+    private var pulseGlowBonus: CGFloat = 0
 
     init() {
         node.strokeColor = .cyan
@@ -30,15 +31,14 @@ final class RubberRopeSystem {
 
     func pulse() {
         node.removeAction(forKey: "ropePulse")
+        let duration = GameConstants.ropePulseDuration
         let pulse = SKAction.sequence([
-            .group([.customAction(withDuration: GameConstants.ropePulseDuration) { node, elapsed in
-                let progress = elapsed / GameConstants.ropePulseDuration
-                let glow = 38 - progress * 16
-                let width = 18 - progress * 7
-                (node as? SKShapeNode)?.glowWidth = glow
-                (node as? SKShapeNode)?.lineWidth = width
-            }]),
-            .wait(forDuration: 0.02)
+            .customAction(withDuration: duration) { [weak self] _, elapsed in
+                self?.pulseGlowBonus = 1 - elapsed / duration
+            },
+            .run { [weak self] in
+                self?.pulseGlowBonus = 0
+            }
         ])
         node.run(pulse, withKey: "ropePulse")
     }
@@ -93,20 +93,43 @@ final class RubberRopeSystem {
 
     private func updateVisual(anchor: CGPoint, free: CGPoint, distance: CGFloat) {
         let path = CGMutablePath()
-        let visualDistance = distance * GameConstants.ropeStretchVisualMultiplier
-        let stretchRatio = max(0, min(1, (visualDistance - GameConstants.restLength) / (GameConstants.maxStretchLength - GameConstants.restLength)))
-        let sag = 18 + stretchRatio * 42 - tension * 18
+        let restLength = GameConstants.restLength
+        let maxStretchMultiplier = GameConstants.ropeMaxStretchMultiplier
+        let stretchRatio = min(maxStretchMultiplier, max(1.0, distance / restLength))
+        let normalizedStretch = min(1.0, max(0.0, (stretchRatio - 1.0) / (maxStretchMultiplier - 1.0)))
+
+        var currentThickness = lerp(
+            GameConstants.ropeThicknessAtRest,
+            GameConstants.ropeThicknessAtMaxStretch,
+            normalizedStretch
+        )
+        currentThickness = max(currentThickness, GameConstants.ropeMinVisibleThickness)
+
+        let relaxedGlow = currentThickness * 0.7 + 5
+        let stretchedGlow = currentThickness * 0.25 + normalizedStretch * 16 + tension * 6
+        var glowWidth = lerp(relaxedGlow, stretchedGlow, normalizedStretch) + pulseGlowBonus * 14
+
+        if normalizedStretch > 0.85 {
+            let wobble = sin(CACurrentMediaTime() * 30) * (normalizedStretch - 0.85) * 6
+            glowWidth += abs(wobble)
+        }
+
+        let sag = 18 + normalizedStretch * 42 - tension * 18
         let mid = CGPoint(x: (anchor.x + free.x) / 2, y: (anchor.y + free.y) / 2 - sag)
         path.move(to: anchor)
         path.addQuadCurve(to: free, control: mid)
         node.path = path
-        node.lineWidth = 4 + tension * 14 + stretchRatio * 7
-        node.glowWidth = 6 + tension * 24 + stretchRatio * 14
+        node.lineWidth = currentThickness
+        node.glowWidth = glowWidth
         node.strokeColor = SKColor(
-            red: 0.3 + tension * 0.85,
-            green: 0.95,
+            red: 0.25 + normalizedStretch * 0.55 + tension * 0.35 + pulseGlowBonus * 0.2,
+            green: 0.88 + normalizedStretch * 0.07,
             blue: 1,
-            alpha: min(1, 0.55 + distance / GameConstants.maxStretchLength * 0.45)
+            alpha: min(1, lerp(0.72, 0.95, normalizedStretch) + pulseGlowBonus * 0.08)
         )
+    }
+
+    private func lerp(_ from: CGFloat, _ to: CGFloat, _ t: CGFloat) -> CGFloat {
+        from + (to - from) * t
     }
 }
